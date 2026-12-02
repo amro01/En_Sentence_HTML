@@ -61,33 +61,71 @@ export function buildGeneratedJS(config) {
                 // ============================================================
                 // appState 结构:
                 // {
-                //   stats: { [sentenceText]: { replay, time, count, mastery_count } },
-                //   peerResolved: { [cardIndex]: true }
+                //   stats: { [sentenceText]: {
+                //     listen, replay, mastery_count, polish_count,
+                //     time, thinkValid, count, variantListens, variantViewed
+                //   } },
+                //   peerResolved: { [cardIndex]: true },
+                //   variantSeen: { [cardIndex]: [variantIndex] },
+                //   stage1: { [cardIndex]: { startedAtMs, ms, wrongClicks, resolved } },
+                //   attemptDate: 'YYYY-MM-DD',
+                //   attemptId: practiceId + '|' + attemptDate
                 // }
                 // ============================================================
-const appState = loadAppState();
-let sessionStartTime = null;
 
-// Cached DOM references
-const starDisplayEl = document.getElementById('star-display');
-const starRatingEl = document.getElementById('star-rating');
-const medalMsgEl = document.getElementById('medal-message');
+                function currentDateKey(date) {
+                    const d = date instanceof Date ? date : new Date();
+                    const p = function(n) { return n < 10 ? '0' + n : String(n); };
+                    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+                }
 
+                const MIN_THINK_MS = 1000;
+
+                // 旧版 stats 只有 replay/mastery_count（两者同源）。迁移到
+                // listen（自然读完总次数）、replay（超出打磨阈值的额外重听）、
+                // mastery_count（阈值内打磨，封顶 masteryThreshold）。
+                function migrateRuntimeStat(st) {
+                    if (!st || typeof st !== 'object') return;
+                    st.count = Number(st.count) || 0;
+                    st.time = Number(st.time) || 0;
+                    st.variantListens = Number(st.variantListens) || 0;
+                    st.variantViewed = !!st.variantViewed;
+                    if (!Number.isFinite(st.listen)) {
+                        st.listen = Math.max(Number(st.replay) || 0, Number(st.mastery_count) || 0);
+                    }
+                    st.mastery_count = Math.min(CONFIG.masteryThreshold, Number(st.listen) || 0);
+                    st.polish_count = st.mastery_count;
+                    st.replay = Math.max(0, (Number(st.listen) || 0) - CONFIG.masteryThreshold);
+                    st.thinkValid = typeof st.thinkValid === 'boolean'
+                        ? st.thinkValid
+                        : Number(st.time) > 0;
+                }
 
                 function getDefaultAppState() {
+                    const today = currentDateKey();
                     return {
                         stats: {},
-                        peerResolved: {}
+                        peerResolved: {},
+                        variantSeen: {},
+                        stage1: {},
+                        attemptDate: today,
+                        attemptId: CONFIG.practiceId + '|' + today
                     };
                 }
 
                 function loadAppState() {
+                    const today = currentDateKey();
                     const saved = localStorage.getItem(CONFIG.practiceId);
                     if (saved) {
                         try {
                             const parsed = JSON.parse(saved);
                             if (!parsed.stats) parsed.stats = {};
                             if (!parsed.peerResolved) parsed.peerResolved = {};
+                            if (!parsed.variantSeen) parsed.variantSeen = {};
+                            if (!parsed.stage1) parsed.stage1 = {};
+                            Object.keys(parsed.stats).forEach(function(key) {
+                                migrateRuntimeStat(parsed.stats[key]);
+                            });
                             // v2.6/v2.7 的侦探状态迁移：已抓获的卡片视为已完成同伴辨析
                             if (parsed.trapsState) {
                                 Object.keys(parsed.trapsState).forEach(function(index) {
@@ -98,6 +136,16 @@ const medalMsgEl = document.getElementById('medal-message');
                             delete parsed.trapsState;
                             delete parsed.remainingChances;
                             delete parsed.foundTraps;
+
+                            // 同一份 HTML 跨日打开：清空当轮临时状态，保留家长审计键。
+                            if (parsed.attemptDate && parsed.attemptDate !== today) {
+                                parsed.stats = {};
+                                parsed.peerResolved = {};
+                                parsed.variantSeen = {};
+                                parsed.stage1 = {};
+                            }
+                            parsed.attemptDate = today;
+                            parsed.attemptId = CONFIG.practiceId + '|' + today;
                             return parsed;
                         } catch(e) {
                             return getDefaultAppState();
@@ -106,11 +154,84 @@ const medalMsgEl = document.getElementById('medal-message');
                     return getDefaultAppState();
                 }
 
+const appState = loadAppState();
+
+// Cached DOM references
+const starDisplayEl = document.getElementById('star-display');
+const starRatingEl = document.getElementById('star-rating');
+const medalMsgEl = document.getElementById('medal-message');
+
                 function saveAppState() {
                     localStorage.setItem(CONFIG.practiceId, JSON.stringify(appState));
                 }
 
                 function getStats() { return appState.stats; }
+
+                function createEmptyStatItem() {
+                    return {
+                        listen: 0,
+                        replay: 0,
+                        mastery_count: 0,
+                        polish_count: 0,
+                        time: 0,
+                        thinkValid: false,
+                        count: 0,
+                        variantListens: 0,
+                        variantViewed: false
+                    };
+                }
+
+                // 计时起点：卡片进入视口 / 阶段 1 通过 / 首次交互。
+                // 同一轮内只记录一次；跨日由 loadAppState() 清空 stats。
+                function activateCard(card) {
+                    if (!card || card.dataset.activeAt) return;
+                    if (card.hasAttribute('data-peer-pending')) return;
+                    const text = decodeURIComponent(card.dataset.english || '');
+                    const st = getStats()[text];
+                    if (st && st.count > 0) return;
+                    card.dataset.activeAt = String(Date.now());
+                }
+
+                function initCardActivation() {
+                    const cards = document.querySelectorAll('.card[data-english]');
+                    if (typeof IntersectionObserver === 'function') {
+                        const observer = new IntersectionObserver(function(entries) {
+                            entries.forEach(function(entry) {
+                                if (entry.isIntersecting) {
+                                    activateCard(entry.target);
+                                    observer.unobserve(entry.target);
+                                }
+                            });
+                        }, { threshold: 0.15 });
+                        cards.forEach(function(card) { observer.observe(card); });
+                    } else {
+                        cards.forEach(function(card) { activateCard(card); });
+                    }
+                }
+
+                function markVariantSeen(card, variantIndex) {
+                    if (!Number.isFinite(variantIndex)) return;
+                    const index = getCardIndex(card);
+                    if (index === null) return;
+                    const set = new Set(appState.variantSeen[index] || []);
+                    set.add(variantIndex);
+                    appState.variantSeen[index] = Array.from(set).sort(function(a, b) { return a - b; });
+                    saveAppState();
+                }
+
+                // 完成主句首次展开后，若卡内还有未看过的表达变体，给一个
+                // 非强制提示；点过任意第二个变体即消失。
+                function refreshVariantHint(card) {
+                    const hint = card ? card.querySelector('.variant-hint') : null;
+                    if (!hint) return;
+                    const variants = getStartVariants(card);
+                    const index = getCardIndex(card);
+                    const seen = index === null ? [] : (appState.variantSeen[index] || []);
+                    const show = variants.length > 1
+                        && card.dataset.firstRevealed === 'true'
+                        && seen.length < 2;
+                    hint.hidden = !show;
+                }
 
                 // ============================================================
                 //  家长审计系统 (Parent Audit System)
@@ -370,11 +491,13 @@ ${WEAK_RUNTIME_SOURCE}
 
                 function setStartEnabled(card, enabled) {
                     const btn = card.querySelector('.start-slot-btn');
-                    if (btn) {
-                        btn.disabled = !enabled;
-                        if (enabled) btn.removeAttribute('aria-disabled');
-                        else btn.setAttribute('aria-disabled', 'true');
+                    if (btn && !enabled) {
+                        btn.disabled = true;
+                        btn.setAttribute('aria-disabled', 'true');
                     }
+                    // enabled 时只解锁起手式胶囊；朗读按钮要等孩子选中一个
+                    // 起手式后才由 startCardThinking() 解锁（已练习过的卡由
+                    // refreshPersist() 恢复为可重听）。
                     card.querySelectorAll('.starter-chip').forEach(chip => {
                         chip.disabled = !enabled;
                     });
@@ -397,6 +520,31 @@ ${WEAK_RUNTIME_SOURCE}
                     card.removeAttribute('data-peer-pending');
                     card.classList.remove('peer-pending');
                     setStartEnabled(card, true);
+                    activateCard(card);
+                }
+
+                function recordStage1Wrong(card) {
+                    const index = getCardIndex(card);
+                    if (index === null) return;
+                    const stage = appState.stage1[index] || {
+                        startedAtMs: Date.now(), ms: 0, wrongClicks: 0, resolved: false
+                    };
+                    stage.wrongClicks = (Number(stage.wrongClicks) || 0) + 1;
+                    appState.stage1[index] = stage;
+                    saveAppState();
+                }
+
+                function finishStage1(card) {
+                    const index = getCardIndex(card);
+                    if (index === null) return;
+                    const stage = appState.stage1[index] || {
+                        startedAtMs: Date.now(), ms: 0, wrongClicks: 0, resolved: false
+                    };
+                    stage.resolved = true;
+                    stage.ms = stage.startedAtMs ? Math.max(0, Date.now() - stage.startedAtMs) : 0;
+                    stage.wrongClicks = Number(stage.wrongClicks) || 0;
+                    appState.stage1[index] = stage;
+                    saveAppState();
                 }
 
                 function peerFeedback(card, kind, message) {
@@ -437,17 +585,13 @@ ${WEAK_RUNTIME_SOURCE}
                     const index = getCardIndex(card);
                     if (index === null) return;
 
+                    finishStage1(card);
                     appState.peerResolved[index] = true;
                     saveAppState();
                     card.dataset.peerResolved = 'true';
+                    collapsePeer(card, true);
                     unlockStart(card);
                     peerFeedback(card, 'success', message);
-
-                    const bubble = card.querySelector('.peer-bubble');
-                    if (bubble) {
-                        bubble.querySelectorAll('button').forEach(btn => { btn.disabled = true; });
-                    }
-                    setTimeout(() => collapsePeer(card, false), 1500);
                 }
 
                 function handlePeerChoice(card, peer, isOkButton, chunkIndex) {
@@ -458,6 +602,7 @@ ${WEAK_RUNTIME_SOURCE}
                         if (isOkButton) {
                             resolvePeer(card, '耶！原来我没说错！给你点赞~ 接下来看你的了！');
                         } else {
+                            recordStage1Wrong(card);
                             peerFeedback(card, 'warn', '哈哈，其实我这次没说错哦，这句话很地道！');
                             shakePeerBubble(card);
                         }
@@ -465,6 +610,7 @@ ${WEAK_RUNTIME_SOURCE}
                     }
 
                     if (isOkButton) {
+                        recordStage1Wrong(card);
                         peerFeedback(card, 'warn', '咦？我好像感觉哪里怪怪的，再帮我仔细瞧瞧？');
                         shakePeerBubble(card);
                         return;
@@ -477,6 +623,7 @@ ${WEAK_RUNTIME_SOURCE}
                             '哇，被你发现了！' + (explanation ? ' ' + explanation : '') + ' 谢谢你帮我指出来~ 换你来展示一遍吧！'
                         );
                     } else {
+                        recordStage1Wrong(card);
                         peerFeedback(card, 'warn', '咦？我好像感觉哪里怪怪的，再帮我仔细瞧瞧？');
                         shakePeerBubble(card);
                     }
@@ -489,12 +636,34 @@ ${WEAK_RUNTIME_SOURCE}
 
                         if (isPeerResolved(card)) {
                             card.dataset.peerResolved = 'true';
+                            const resolvedIndex = getCardIndex(card);
+                            if (resolvedIndex !== null) {
+                                const stage = appState.stage1[resolvedIndex] || {};
+                                stage.resolved = true;
+                                stage.wrongClicks = Number(stage.wrongClicks) || 0;
+                                stage.ms = Number(stage.ms) || 0;
+                                appState.stage1[resolvedIndex] = stage;
+                                saveAppState();
+                            }
                             unlockStart(card);
                             collapsePeer(card, true);
                             return;
                         }
 
                         lockForPeer(card);
+                        const pendingIndex = getCardIndex(card);
+                        if (pendingIndex !== null) {
+                            const pendingStage = appState.stage1[pendingIndex];
+                            if (!pendingStage || pendingStage.resolved) {
+                                appState.stage1[pendingIndex] = {
+                                    startedAtMs: Date.now(),
+                                    ms: 0,
+                                    wrongClicks: 0,
+                                    resolved: false
+                                };
+                                saveAppState();
+                            }
+                        }
 
                         card.querySelectorAll('.peer-chunk').forEach(chunk => {
                             chunk.addEventListener('click', function() {
@@ -549,10 +718,28 @@ ${WEAK_RUNTIME_SOURCE}
                     }
                 }
 
+                function previewVariant(card, variantIndex) {
+                    const variants = getStartVariants(card);
+                    if (!variants[variantIndex]) return;
+                    setActiveEnglish(card, variants[variantIndex].full_sentence);
+                    const btn = card.querySelector('.start-slot-btn');
+                    if (!btn || btn.disabled) return;
+                    // 变体试听走独立统计：不计 listen/replay/mastery。
+                    speakTextWithTracking(getActiveEnglish(card), card, btn, { variantPreview: true });
+                }
+
                 function startCardThinking(chip) {
                     const card = chip && chip.closest ? chip.closest('.card') : null;
                     if (!card) return;
                     if (card.hasAttribute('data-peer-pending')) return;
+
+                    activateCard(card);
+                    card.dataset.starterChosen = 'true';
+                    const revealBtn = card.querySelector('.start-slot-btn');
+                    if (revealBtn) {
+                        revealBtn.disabled = false;
+                        revealBtn.removeAttribute('aria-disabled');
+                    }
 
                     card.querySelectorAll('.starter-chip').forEach(c => c.classList.remove('chosen'));
                     chip.classList.add('chosen');
@@ -562,15 +749,16 @@ ${WEAK_RUNTIME_SOURCE}
                     if (Number.isFinite(variantIndex) && variants[variantIndex]) {
                         setActiveEnglish(card, variants[variantIndex].full_sentence);
                     }
+                    markVariantSeen(card, variantIndex);
+                    refreshVariantHint(card);
 
                     const englishText = decodeURIComponent(card.dataset.english);
-                    const stats = getStats();
-                    if (!stats[englishText]) stats[englishText] = { replay: 0, time: 0, count: 0, mastery_count: 0 };
-                    // 思考起点 = 选定起手式的那一刻。已开始过的句子不覆盖时间戳。
-                    if (!stats[englishText]._revealTime && !(stats[englishText].count > 0)) {
-                        stats[englishText]._revealTime = Date.now();
-                        saveAppState();
+                    const st = getStats()[englishText];
+                    // 已展开过：切换/试听其他表达，不计主句重听，也不重新计时。
+                    if (st && st.count > 0 && Number.isFinite(variantIndex) && variants[variantIndex]) {
+                        previewVariant(card, variantIndex);
                     }
+
                     const slot = card.querySelector('.start-slot');
                     if (slot) slot.classList.add('ready');
                 }
@@ -583,6 +771,16 @@ ${WEAK_RUNTIME_SOURCE}
                         if ((statItem && statItem.count > 0) || (englishDiv && englishDiv.classList.contains('visible'))) {
                             card.classList.add('expanded');
                         }
+                        if (statItem && statItem.count > 0) {
+                            card.dataset.firstRevealed = 'true';
+                            card.dataset.starterChosen = 'true';
+                            const btn = card.querySelector('.start-slot-btn');
+                            if (btn) {
+                                btn.disabled = false;
+                                btn.removeAttribute('aria-disabled');
+                            }
+                        }
+                        refreshVariantHint(card);
 
                         // 整块右侧槽位可点：未展开时点槽位空白处等同点「展开并朗读」
                         if (slot && englishDiv) {
@@ -595,6 +793,7 @@ ${WEAK_RUNTIME_SOURCE}
                             });
                         }
                     });
+                    initCardActivation();
                 }
 
                 // 1. 初始化统计数据
@@ -669,34 +868,44 @@ ${WEAK_RUNTIME_SOURCE}
                     const card = btn.closest('.card');
                     if (!card) return;
                     if (card.hasAttribute('data-peer-pending')) return;
-                    const chineseDiv = card.querySelector('.chinese');
-                    if (!chineseDiv || !chineseDiv.classList.contains('revealed')) {
-                        alert("请先点击中文，思考如何翻译成英文哦！");
-                        return;
-                    }
                     const englishText = decodeURIComponent(card.dataset.english);
                     const activeText = getActiveEnglish(card);
                     const englishDiv = document.getElementById(elementId);
                     if (!englishDiv) return;
+                    const stats = getStats();
+                    const existing = stats[englishText];
+
                     if (!englishDiv.classList.contains('visible')) {
+                        // 起手式 + 最小思考缓冲：槽位点击、按钮直点都走同一门禁。
+                        if (!card.dataset.starterChosen) {
+                            showHint('先选个开头试试 😊');
+                            return;
+                        }
+                        if (!card.dataset.activeAt) activateCard(card);
+                        const activeAt = Number(card.dataset.activeAt) || 0;
+                        const elapsedMs = activeAt ? Date.now() - activeAt : 0;
+                        if (!activeAt || elapsedMs < MIN_THINK_MS) {
+                            showHint('再想一下，马上就好~');
+                            return;
+                        }
                         englishDiv.classList.add('visible');
                         card.classList.add('expanded');
+                        card.dataset.firstRevealed = 'true';
                         btn.textContent = '再次朗读';
                         btn.classList.add('revealed-once');
-                        const stats = getStats();
-                        if (!stats[englishText]) stats[englishText] = { replay: 0, time: 0, count: 0, mastery_count: 0 };
-                        // 使用每句独立的绝对时间戳（_revealTime），浏览器后台/切标签页不会冻结计时
-                        const revealStart = stats[englishText]._revealTime || sessionStartTime || Date.now();
-                        const rawDuration = Math.floor((Date.now() - revealStart) / 1000);
+                        const st = existing || createEmptyStatItem();
+                        stats[englishText] = st;
+                        const rawDuration = Math.floor(elapsedMs / 1000);
                         // 硬上限 300 秒（5分钟），防止长时间挂机产生不合理数据
                         // 不能用 CONFIG.timeLimit 作为上限！保留真实超时数据用于评星判定
-                        const HARD_CAP_SECONDS = 300;
-                        const duration = Math.min(rawDuration, HARD_CAP_SECONDS);
-                        delete stats[englishText]._revealTime;
-                        stats[englishText].time = Math.max(stats[englishText].time, duration);
-                        stats[englishText].count += 1;
+                        st.time = Math.min(rawDuration, 300);
+                        st.thinkValid = true;
+                        st.count += 1;
+                        delete st._revealTime;
+                        delete card.dataset.activeAt;
                         saveAppState();
                         tryCaptureFirstTry();
+                        refreshVariantHint(card);
                         speakTextWithTracking(activeText, card, btn);
                     } else {
                         // 只有「确实存在活跃会话且属于本按钮」才拦截
@@ -710,6 +919,8 @@ ${WEAK_RUNTIME_SOURCE}
                             btn.classList.remove('playing');
                             card.classList.remove('is-playing');
                         }
+                        // 「再次朗读」始终按主句统计；切换变体的试听由
+                        // startCardThinking() 走 previewVariant() 独立统计。
                         speakTextWithTracking(activeText, card, btn);
                     }
                 }
@@ -795,7 +1006,8 @@ ${WEAK_RUNTIME_SOURCE}
                         committed: false,
                         englishText: context.englishText,
                         stats: context.stats,
-                        energyBar: context.energyBar
+                        energyBar: context.energyBar,
+                        variantPreview: !!context.variantPreview
                     };
                     activePlayback = playback;
 
@@ -847,31 +1059,51 @@ ${WEAK_RUNTIME_SOURCE}
                     }
                 }
 
+                function commitVariantStats(playback) {
+                    const englishText = playback.englishText;
+                    const stats = playback.stats;
+                    if (!englishText || !stats) return;
+                    if (!stats[englishText]) stats[englishText] = createEmptyStatItem();
+                    stats[englishText].variantListens = (Number(stats[englishText].variantListens) || 0) + 1;
+                    stats[englishText].variantViewed = true;
+                    saveAppState();
+                }
+
                 function commitPlaybackStats(playback) {
                     const cardElement = playback.card;
                     const englishText = playback.englishText;
                     const stats = playback.stats;
                     const energyBar = playback.energyBar;
                     if (!cardElement || !englishText || !stats) return;
-                    if (!stats[englishText]) stats[englishText] = { replay: 0, time: 0, count: 0, mastery_count: 0 };
-                    stats[englishText].replay += 1;
-                    stats[englishText].mastery_count += 1;
-                    if (energyBar) updateEnergyBar(energyBar, stats[englishText].mastery_count, cardElement);
+                    if (playback.variantPreview) {
+                        commitVariantStats(playback);
+                        return;
+                    }
+                    if (!stats[englishText]) stats[englishText] = createEmptyStatItem();
+                    const st = stats[englishText];
+                    st.listen = (Number(st.listen) || 0) + 1;
+                    // 阈值内的自然读完算打磨；超出阈值的额外重听才计入 replay。
+                    st.mastery_count = Math.min(CONFIG.masteryThreshold, st.listen);
+                    st.polish_count = st.mastery_count;
+                    st.replay = Math.max(0, st.listen - CONFIG.masteryThreshold);
+                    if (energyBar) updateEnergyBar(energyBar, st.listen, cardElement);
                     saveAppState();
                 }
 
-                function speakTextWithTracking(text, cardElement, btnElement) {
+                function speakTextWithTracking(text, cardElement, btnElement, options) {
                     if (!('speechSynthesis' in window)) { alert('您的浏览器不支持语音合成功能'); return; }
                     const segments = parseDialogues(text);
                     if (segments.length === 0) return;
                     const maleVoiceName = maleVoiceSelect.value;
                     const femaleVoiceName = femaleVoiceSelect.value;
                     const rate = parseFloat(speedSelect.value) || 0.7;
+                    const variantPreview = !!(options && options.variantPreview);
 
                     const playback = startPlayback(btnElement, cardElement, segments, rate, {
                         englishText: decodeURIComponent(cardElement.dataset.english),
                         stats: getStats(),
-                        energyBar: cardElement.querySelector('.energy-bar')
+                        energyBar: cardElement.querySelector('.energy-bar'),
+                        variantPreview: variantPreview
                     });
 
                     // 仅在确有任务时 cancel，减少无谓的 cancel/speak 竞态
@@ -998,19 +1230,22 @@ ${WEAK_RUNTIME_SOURCE}
                             polishingList.push(key);
                         }
                         if (item.replay > maxReplayCount) { maxReplayCount = item.replay; goldenEarSentence = key; }
-                        // 防速刷：思考时间 < 0.5秒 视为异常
-                        if (item.time < 0.5 && item.time > 0) {
+                        // 防速刷：没有有效思考起点或 < 0.5 秒都视为异常；
+                        // 0 秒不再被静默豁免。
+                        if (item.thinkValid === false || item.time < 0.5) {
                             hasSpeedrunFlag = true;
-                            speedrunSentences.push(key + ' (' + item.time + '秒)');
+                            speedrunSentences.push(key + ' (' + (item.thinkValid === false ? '未测到有效思考' : item.time + '秒') + ')');
                         }
                     }
                     let stars = 1;
                     if (total > 0) {
-                        // 6月亮条件：所有句子在半速时间内完成，重听≤1次，且每句思考时间至少1秒（防背诵秒过）
-                        let sixMoonQualified = allWithinHalfTime && maxReplay <= 1 && total === Object.keys(stats).length;
+                        // 6月亮条件：所有句子在半速时间内完成，重听≤1次，
+                        // 每句有有效思考且至少1秒、至少自然听完一次。
+                        let sixMoonQualified = allWithinHalfTime && maxReplay <= 1;
                         if (sixMoonQualified) {
                             for (let key in stats) {
-                                if (stats[key].time < 1.0 && stats[key].time > 0) {
+                                const item = stats[key];
+                                if (item.thinkValid === false || item.time < 1.0 || !(Number(item.listen) > 0)) {
                                     sixMoonQualified = false;
                                     break;
                                 }
@@ -1063,7 +1298,12 @@ ${WEAK_RUNTIME_SOURCE}
                     report += '📊 原始数据：\\n';
                     for (let key in getStats()) {
                         const item = getStats()[key];
-                        report += '  ' + key + ' -> 思考' + item.time + '秒, 重听' + item.replay + '次, 练习' + item.count + '次, 打磨' + (item.mastery_count || 0) + '次\\n';
+                        report += '  ' + key + ' -> 思考' + item.time + '秒'
+                            + (item.thinkValid === false ? '（未测到有效思考）' : '')
+                            + ', 首听' + (item.listen || 0) + '次'
+                            + ', 重听' + item.replay + '次'
+                            + ', 练习' + item.count + '次'
+                            + ', 打磨' + (item.mastery_count || 0) + '次\\n';
                     }
                     try { report += WeakReview.reportSection(); } catch (e) { /* ignore */ }
                     // === 家长审计数据（不会被重置清除） ===
@@ -1234,10 +1474,10 @@ ${WEAK_RUNTIME_SOURCE}
 
                         // Reveal translation
                         if (chineseDiv) chineseDiv.classList.add('revealed');
-                        // Unlock button
+                        // 只有真正展开过的句子才解锁重听；count=0 仍走起手式门禁。
                         if (btn) {
                             btn.classList.remove('locked');
-                            btn.disabled = false;
+                            btn.disabled = !(statItem.count > 0);
                         }
 
                         if (statItem.count > 0) {
@@ -1247,11 +1487,15 @@ ${WEAK_RUNTIME_SOURCE}
                             if (btn) {
                                 btn.textContent = '再次朗读';
                                 btn.classList.add('revealed-once');
+                                btn.disabled = false;
                             }
                             card.classList.add('expanded');
-                            // Restore energy bar
-                            if (energyBar && statItem.mastery_count > 0) {
-                                updateEnergyBar(energyBar, statItem.mastery_count, card);
+                            card.dataset.firstRevealed = 'true';
+                            card.dataset.starterChosen = 'true';
+                            delete card.dataset.activeAt;
+                            // Restore energy bar (listen 为自然读完总次数)
+                            if (energyBar && Number(statItem.listen) > 0) {
+                                updateEnergyBar(energyBar, statItem.listen, card);
                             }
                         }
                     });

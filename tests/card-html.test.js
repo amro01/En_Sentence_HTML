@@ -40,7 +40,9 @@ test('统一卡片模板：无抢答时仍保持同一骨架，起手式区默�
     assert.ok(html.includes('onclick="startCardThinking(this)"'));
     assert.ok(html.includes('>I have</button>'));
     assert.ok(html.includes('想好了？点这里'));
-    assert.ok(!html.includes('disabled'), '无抢答卡片的起手式与朗读按钮不得锁定');
+    assert.ok(html.includes('disabled'), '未选起手式前朗读按钮默认锁定');
+    assert.ok(!/class="starter-chip"[^>]*disabled/.test(html), '无抢答卡片的起手式默认可选');
+    assert.ok(html.includes('class="variant-hint" hidden'), '多表达提示默认隐藏');
     assert.match(html, /class="start-slot">\s*<div class="english" id="english-3">I have gone to school\.<\/div>/);
     assert.ok(!html.includes('onclick="revealChinese'), '中文不再有揭示门');
     assert.ok(!html.includes('detective'), '不再渲染侦探模式元素');

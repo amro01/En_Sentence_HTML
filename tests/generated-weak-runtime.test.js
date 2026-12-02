@@ -273,10 +273,17 @@ function createEnvironment(options) {
             writeText(text) { copied = text; return Promise.resolve(); }
         }
     };
+    const appState = {
+        attemptId: 'STATS_TEST|2026-10-26',
+        attemptDate: '2026-10-26',
+        stage1: {},
+        variantSeen: {},
+        peerResolved: {}
+    };
 
     const factory = new Function(
         'CONFIG', 'getStats', 'getTrapState', 'showHint',
-        'document', 'window', 'localStorage', 'navigator',
+        'document', 'window', 'localStorage', 'navigator', 'appState',
         'Blob', 'URL', 'TextEncoder', 'TextDecoder', 'btoa', 'atob',
         WEAK_RUNTIME_SOURCE
     );
@@ -289,6 +296,7 @@ function createEnvironment(options) {
         window,
         localStorage,
         navigator,
+        appState,
         Blob,
         URL,
         TextEncoder,
@@ -301,7 +309,8 @@ function createEnvironment(options) {
         CONFIG, card, trapCard: trapCardRef, stats, traps, hints, opened, document, created,
         get copied() { return copied; },
         WeakReview: window.WeakReview,
-        localStorage
+        localStorage,
+        appState
     };
 }
 
@@ -357,8 +366,10 @@ test('运行时：结算写入 Outbox，包含生疏句与低分通过', () => {
     assert.equal(entry.en, EN);
     assert.equal(entry.zh, '我已经完成作业了。');
     assert.equal(entry.sig.time, 20);
-    assert.equal(entry.sig.replay, 2);
-    assert.equal(entry.score, 46);
+    assert.equal(entry.sig.listen, 2);
+    assert.equal(entry.sig.replay, 0);
+    assert.equal(entry.sig.mastery, 2);
+    assert.equal(entry.score, 33);
     assert.equal(entry.weak, true);
     assert.equal(entry.attempted, true);
     assert.equal(entry.manualWeak, false);
@@ -367,7 +378,7 @@ test('运行时：结算写入 Outbox，包含生疏句与低分通过', () => {
     assert.ok(row);
     assert.equal(row.querySelector('.weak-mark-en').textContent, EN);
     assert.match(row.querySelector('.weak-mark-meta').textContent, /思考20秒/);
-    assert.match(row.querySelector('.weak-mark-meta').textContent, /生疏分 46/);
+    assert.match(row.querySelector('.weak-mark-meta').textContent, /生疏分 33/);
     const dot = row.querySelector('.weak-dot');
     assert.ok(dot);
     assert.ok(!dot.classList.contains('on'));
@@ -477,7 +488,8 @@ test('运行时：陷阱统计跨错误键/正确键合并', () => {
     assert.ok(entry);
     assert.equal(entry.en, right);
     assert.equal(entry.sig.time, 12);
-    assert.equal(entry.sig.replay, 3);
+    assert.equal(entry.sig.listen, 3);
+    assert.equal(entry.sig.replay, 0);
     assert.equal(entry.sig.mastery, 2);
     assert.equal(entry.sig.count, 2);
     assert.equal(entry.sig.isTrap, true);
@@ -499,5 +511,41 @@ test('运行时：不动态创建顶部错题本按钮，标记只在家长清�
 
     env.stats[EN] = { time: 20, replay: 2, mastery_count: 1, count: 1 };
     env.WeakReview.finalize('claim');
-    assert.match(list.children[0].querySelector('.weak-mark-meta').textContent, /生疏分 46/);
+    assert.match(list.children[0].querySelector('.weak-mark-meta').textContent, /生疏分 33/);
+});
+
+test('运行时：阶段 1 错误/耗时进入信号，普通抢答卡标记完整句暴露', () => {
+    const trapEnv = createEnvironment({ trap: true });
+    const right = 'I have gone to school.';
+    trapEnv.WeakReview.init();
+    trapEnv.appState.stage1[1] = { wrongClicks: 2, ms: 4500, resolved: true };
+    trapEnv.stats[right] = {
+        time: 7, listen: 3, replay: 0, mastery_count: 3, count: 1, thinkValid: true
+    };
+    trapEnv.trapCard.dataset.peerResolved = 'true';
+    trapEnv.WeakReview.finalize('claim');
+    const trapEntry = trapEnv.WeakReview.getOutbox().entries[sentenceId(right)];
+    assert.equal(trapEntry.sig.wrongReadCount, 2);
+    assert.equal(trapEntry.sig.stage1Ms, 4500);
+    assert.equal(trapEntry.sig.isTrap, true);
+    assert.equal(trapEntry.sig.peerExposedFullSentence, false);
+    assert.equal(trapEntry.attemptId, 'STATS_TEST|2026-10-26');
+
+    const normalEnv = createEnvironment();
+    normalEnv.WeakReview.init();
+    normalEnv.card.dataset.peerRelay = JSON.stringify({
+        has_peer: true,
+        peer_name: '小明',
+        peer_avatar: '👦',
+        is_peer_correct: true,
+        chunks: ['I have', 'already finished', 'my homework.'],
+        error_chunk_index: null,
+        error_explanation: ''
+    });
+    normalEnv.stats[EN] = {
+        time: 7, listen: 3, replay: 0, mastery_count: 3, count: 1, thinkValid: true
+    };
+    normalEnv.WeakReview.finalize('claim');
+    const normalEntry = normalEnv.WeakReview.getOutbox().entries[ID];
+    assert.equal(normalEntry.sig.peerExposedFullSentence, true);
 });

@@ -24,6 +24,8 @@ export const WEAK_DEFAULTS = Object.freeze({
     masteryThreshold: 3,
     weakThreshold: 40,
     fastThreshold: 22,
+    fastTimeLimitShort: 8,
+    fastTimeLimitLong: 12,
     maxEntries: 300,
     maxPackEntries: 300,
     maxTextLength: 500,
@@ -105,6 +107,31 @@ export function computeWeakScore(sig, cfg) {
     return Math.max(0, Math.min(100, Math.round(raw + 1e-9)));
 }
 
+/** 句长 → 快速通过思考上限（秒）。短句 8s，长句 12s。 */
+export function fastTimeLimitFor(text, cfg) {
+    const c = cfg || WEAK_DEFAULTS;
+    const words = String(text || '').trim().split(/\s+/).filter(Boolean).length;
+    return words > 0 && words <= 6
+        ? (Number(c.fastTimeLimitShort) || 8)
+        : (Number(c.fastTimeLimitLong) || 12);
+}
+
+/**
+ * 原始阈值 OR 规则判弱；不依赖综合分是否达到 40。
+ * excessReplay 为「超出打磨阈值的额外重听」；旧数据未迁移时由调用方换算。
+ */
+export function isWeakByRules(sig, cfgInput, excessReplay) {
+    const cfg = withDefaults(cfgInput);
+    const s = sig || {};
+    const replay = excessReplay == null ? (Number(s.replay) || 0) : Number(excessReplay) || 0;
+    if (s.thinkValid !== false && (Number(s.time) || 0) > cfg.timeLimit) return true;
+    if (replay > cfg.replayLimit) return true;
+    if ((Number(s.wrongReadCount) || 0) >= 2) return true;
+    if (s.isTrap && !s.trapCaught) return true;
+    if (s.isTrap && (Number(s.wrongReadCount) || 0) > 0) return true;
+    return false;
+}
+
 /* ============================================================
  *  3. 日期工具（本地日期键 YYYY-MM-DD）
  * ============================================================ */
@@ -170,15 +197,28 @@ function clampScore(value) {
 
 export function sanitizeSignals(sig) {
     const s = sig && typeof sig === 'object' ? sig : {};
+    const time = toNumber(s.time, 0, 600, 0);
+    const replay = toNumber(s.replay, 0, 999, 0);
+    const mastery = toNumber(s.mastery, 0, 999, 0);
+    const listen = Number.isFinite(Number(s.listen))
+        ? toNumber(s.listen, 0, 9999, 0)
+        : Math.max(replay, mastery);
     return {
-        time: toNumber(s.time, 0, 600, 0),
-        replay: toNumber(s.replay, 0, 999, 0),
-        mastery: toNumber(s.mastery, 0, 999, 0),
+        time: time,
+        thinkValid: typeof s.thinkValid === 'boolean' ? s.thinkValid : time > 0,
+        replay: replay,
+        mastery: mastery,
+        listen: listen,
+        polish: toNumber(s.polish, 0, 9999, 0),
         count: toNumber(s.count, 0, 9999, 0),
         isTrap: !!s.isTrap,
         trapCaught: !!s.trapCaught,
         trapAutoRevealed: !!s.trapAutoRevealed,
-        wrongReadCount: toNumber(s.wrongReadCount, 0, 99, 0)
+        wrongReadCount: toNumber(s.wrongReadCount, 0, 99, 0),
+        stage1Ms: toNumber(s.stage1Ms, 0, 3600000, 0),
+        variantViewed: !!s.variantViewed,
+        variantListens: toNumber(s.variantListens, 0, 9999, 0),
+        peerExposedFullSentence: !!s.peerExposedFullSentence
     };
 }
 
@@ -203,6 +243,7 @@ function createEntry(id, obs, updatedAt) {
         lastObservedAt: null,
         lastWeakAt: null,
         lastPassAt: null,
+        lastPassDate: null,
         lastServedAt: null,
         nextReviewAt: null,
         ingested: {},
@@ -260,24 +301,38 @@ export function ingestObservation(pool, obs, cfgInput, today) {
     const cfg = withDefaults(cfgInput);
     const todayKey = today || localDateKey();
     const id = obs.id || sentenceId(obs.en);
+    const hadListen = !!(obs.sig && typeof obs.sig.listen === 'number');
     const sig = sanitizeSignals(obs.sig);
+    // 新口径：listen=自然读完总次数，replay=超出打磨阈值的额外重听。
+    // 旧包/旧 localStorage 没有 listen：用 replay/mastery 的最大值推断总次数，
+    // 并单独换算 excessReplay，避免把历史「重听2次」误判为额外2次。
+    const excessReplay = hadListen
+        ? Math.max(0, sig.replay)
+        : Math.max(0, sig.listen - cfg.masteryThreshold);
     const score = computeWeakScore(sig, cfg);
-    const attempted = obs.attempted === true || sig.count > 0 || sig.replay > 0;
+    const attempted = obs.attempted === true || sig.count > 0 || sig.listen > 0 || sig.replay > 0;
     const manualWeak = !!obs.manualWeak;
     const updatedAt = isIsoTimestamp(obs.updatedAt) ? obs.updatedAt : new Date().toISOString();
     const manualAt = isIsoTimestamp(obs.manualAt) ? obs.manualAt : (manualWeak ? updatedAt : null);
     const practiceId = String(obs.practiceId || 'unknown').slice(0, 80);
+    const attemptId = String(obs.attemptId || practiceId || 'unknown').slice(0, 160);
+    const attemptDate = typeof obs.attemptDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(obs.attemptDate)
+        ? obs.attemptDate
+        : todayKey;
 
     let entry = pool.entries[id];
     const isNew = !entry;
+    const weakByRules = isWeakByRules(sig, cfg, excessReplay);
 
     if (!entry) {
-        if (!manualWeak && score < cfg.weakThreshold) return { action: 'ignored', score: score };
+        if (!manualWeak && !weakByRules && score < cfg.weakThreshold) {
+            return { action: 'ignored', score: score };
+        }
         entry = createEntry(id, obs, updatedAt);
         pool.entries[id] = entry;
     }
 
-    if (entry.ingested[practiceId] === updatedAt) {
+    if (entry.ingested[attemptId] === updatedAt) {
         return { action: 'duplicate', entry: entry, score: score };
     }
 
@@ -308,18 +363,30 @@ export function ingestObservation(pool, obs, cfgInput, today) {
         }
     }
 
-    const fast = attempted
-        && score <= cfg.fastThreshold
-        && sig.time <= cfg.timeLimit
-        && sig.replay <= cfg.replayLimit;
-    const firstForPractice = !entry.ingested[practiceId];
+    entry.lastAttemptDate = attemptDate;
 
-    if (firstForPractice && attempted) {
+    const fastLimit = fastTimeLimitFor(obs.en || entry.en, cfg);
+    const fast = attempted
+        && sig.thinkValid !== false
+        && sig.listen > 0
+        && sig.time > 0
+        && sig.time <= fastLimit
+        && excessReplay <= cfg.replayLimit
+        && (Number(sig.wrongReadCount) || 0) === 0
+        && !sig.peerExposedFullSentence;
+    const firstForAttempt = !entry.ingested[attemptId];
+    const passToday = entry.lastPassDate === todayKey;
+
+    if (firstForAttempt && attempted) {
         if (entry.manualWeak) {
-            // 手动红标优先级最高；但连续 2 次快速通过按总规则出库
+            // 手动红标优先级最高；连续 2 次快速通过按总规则出库。
+            // 同一天多次 fast 只算一次，必须跨日推进。
             if (fast) {
-                entry.successStreak += 1;
-                entry.lastPassAt = updatedAt;
+                if (!passToday) {
+                    entry.successStreak += 1;
+                    entry.lastPassDate = todayKey;
+                    entry.lastPassAt = updatedAt;
+                }
                 if (entry.successStreak >= 2) {
                     entry.manualWeak = false;
                     entry.status = 'graduated';
@@ -329,7 +396,7 @@ export function ingestObservation(pool, obs, cfgInput, today) {
                 entry.successStreak = 0;
                 entry.status = 'weak';
             }
-        } else if (score >= cfg.weakThreshold) {
+        } else if (weakByRules || score >= cfg.weakThreshold) {
             entry.status = 'weak';
             entry.failCount += 1;
             entry.flagCount += 1;
@@ -338,11 +405,23 @@ export function ingestObservation(pool, obs, cfgInput, today) {
             const step = Math.min(entry.failCount - 1, REVIEW_INTERVAL_DAYS.length - 1);
             entry.nextReviewAt = addDays(todayKey, REVIEW_INTERVAL_DAYS[step]);
         } else if (fast && entry.status === 'weak') {
-            entry.successStreak += 1;
-            entry.lastPassAt = updatedAt;
+            if (!passToday) {
+                entry.successStreak += 1;
+                entry.lastPassDate = todayKey;
+                entry.lastPassAt = updatedAt;
+            }
             if (entry.successStreak >= 2) {
                 entry.status = 'graduated';
                 entry.nextReviewAt = addDays(todayKey, 14);
+            } else {
+                entry.nextReviewAt = addDays(todayKey, 1);
+            }
+        } else if (entry.status === 'graduated') {
+            // 毕业到期复查：fast 则再观察 14 天；否则明天再查。
+            if (fast) {
+                entry.nextReviewAt = addDays(todayKey, 14);
+                entry.lastPassAt = updatedAt;
+                entry.lastPassDate = todayKey;
             } else {
                 entry.nextReviewAt = addDays(todayKey, 1);
             }
@@ -357,11 +436,13 @@ export function ingestObservation(pool, obs, cfgInput, today) {
     entry.lastSignals = sig;
     entry.lastObservedAt = updatedAt;
     entry.updatedAt = maxTimestamp(entry.updatedAt, updatedAt);
-    if (firstForPractice && attempted) entry.reviewCount += 1;
-    entry.ingested[practiceId] = updatedAt;
+    if (firstForAttempt && attempted) entry.reviewCount += 1;
+    entry.ingested[attemptId] = updatedAt;
     trimIngested(entry, cfg.ingestedLimit);
 
-    const event = manualChanged ? 'manual' : (score >= cfg.weakThreshold ? 'weak' : (fast ? 'pass' : 'observe'));
+    const event = manualChanged
+        ? 'manual'
+        : ((weakByRules || score >= cfg.weakThreshold) ? 'weak' : (fast ? 'pass' : 'observe'));
     pushHistory(entry, event, score, sig, updatedAt, cfg);
 
     pool.updatedAt = maxTimestamp(pool.updatedAt, updatedAt);
@@ -422,12 +503,14 @@ export function markServed(pool, ids, opts) {
 export function isEntryDue(entry, todayKey) {
     if (!entry) return false;
     if (entry.manualWeak) return true;
-    return !entry.nextReviewAt || entry.nextReviewAt <= (todayKey || localDateKey());
+    const today = todayKey || localDateKey();
+    return !entry.nextReviewAt || entry.nextReviewAt <= today;
 }
 
 export function reviewPriority(entry, todayKey) {
     if (!entry) return 0;
-    if (entry.manualWeak) return 100;
+    // 手动红标是加分项，不再返回 100 造成绝对置顶。
+    if (entry.manualWeak) return 70;
     const today = todayKey || localDateKey();
     const overdue = entry.nextReviewAt ? Math.max(0, daysBetween(entry.nextReviewAt, today)) : 0;
     return Math.min(100, Math.round(
@@ -447,12 +530,20 @@ export function pickReviewBatch(pool, opts) {
     const todayKey = options.today || localDateKey();
     const limit = options.limit == null ? 5 : Math.max(0, Number(options.limit) || 0);
     const includeTrap = options.includeTrap !== false;
+    const includeGraduatedDue = options.includeGraduatedDue !== false;
+    const manualCap = options.manualCap == null
+        ? 2
+        : Math.max(0, Math.floor(Number(options.manualCap) || 0));
     const strategy = options.strategy === 'random' ? 'random' : 'priority';
     const rng = typeof options.rng === 'function' ? options.rng : Math.random;
     const entries = pool && pool.entries ? Object.values(pool.entries) : [];
 
     const list = entries
-        .filter(function (e) { return e && e.status === 'weak' && (includeTrap || !e.isTrap); })
+        .filter(function (e) {
+            if (!e || (includeTrap === false && e.isTrap)) return false;
+            if (e.status === 'weak') return true;
+            return includeGraduatedDue && e.status === 'graduated' && isEntryDue(e, todayKey);
+        })
         .map(function (e) {
             return {
                 entry: e,
@@ -482,7 +573,17 @@ export function pickReviewBatch(pool, opts) {
         }
     }
 
-    return ordered.slice(0, limit).map(function (x) { return x.entry; });
+    const selected = [];
+    let manualCount = 0;
+    for (let i = 0; i < ordered.length && selected.length < limit; i++) {
+        const item = ordered[i];
+        if (item.entry.manualWeak) {
+            if (manualCount >= manualCap) continue;
+            manualCount += 1;
+        }
+        selected.push(item);
+    }
+    return selected.map(function (x) { return x.entry; });
 }
 
 /* ============================================================
@@ -535,6 +636,10 @@ function packEntryFrom(value, exportedAt) {
             : (value.manualWeak ? exportedAt : null),
         attempted: !!value.attempted,
         practiceId: clipString(value.practiceId, 80),
+        attemptId: clipString(value.attemptId, 160),
+        attemptDate: /^\d{4}-\d{2}-\d{2}$/.test(String(value.attemptDate || ''))
+            ? String(value.attemptDate)
+            : null,
         updatedAt: isIsoTimestamp(value.updatedAt) ? value.updatedAt : exportedAt
     };
 }
@@ -558,6 +663,10 @@ export function validatePack(raw) {
         childName: clipString(raw.childName, 40),
         exportedAt: exportedAt,
         practiceId: clipString(raw.practiceId, 80),
+        attemptId: clipString(raw.attemptId, 160),
+        attemptDate: /^\d{4}-\d{2}-\d{2}$/.test(String(raw.attemptDate || ''))
+            ? String(raw.attemptDate)
+            : null,
         entries: {}
     };
 
@@ -620,6 +729,8 @@ export function buildPack(entries, meta) {
             manualAt: e.manualAt || null,
             attempted: !!e.attempted,
             practiceId: e.practiceId || '',
+            attemptId: e.attemptId || '',
+            attemptDate: e.attemptDate || null,
             updatedAt: e.updatedAt || null
         };
     }
@@ -628,6 +739,8 @@ export function buildPack(entries, meta) {
         childName: options.childName || '',
         exportedAt: options.exportedAt || new Date().toISOString(),
         practiceId: options.practiceId || '',
+        attemptId: options.attemptId || '',
+        attemptDate: options.attemptDate || null,
         entries: out
     };
 }
@@ -652,6 +765,8 @@ export function importPack(pool, pack, cfg, today) {
             manualAt: entry.manualAt,
             attempted: entry.attempted,
             practiceId: entry.practiceId || clean.practiceId || ('pack_' + clean.exportedAt),
+            attemptId: entry.attemptId || clean.attemptId || entry.practiceId || clean.practiceId || ('pack_' + clean.exportedAt),
+            attemptDate: entry.attemptDate || clean.attemptDate || null,
             updatedAt: entry.updatedAt || clean.exportedAt
         }, cfg, todayKey);
         if (stats[result.action] !== undefined) stats[result.action] += 1;
@@ -709,8 +824,9 @@ export function describeWeakReasons(entry, cfgInput) {
     const sig = rawSig ? sanitizeSignals(rawSig) : null;
     const reasons = [];
     if (entry && entry.manualWeak) reasons.push('手动标记');
-    if (sig && sig.time > cfg.timeLimit) reasons.push('思考' + sig.time + '秒');
+    if (sig && sig.thinkValid !== false && sig.time > cfg.timeLimit) reasons.push('思考' + sig.time + '秒');
     if (sig && sig.replay > cfg.replayLimit) reasons.push('重听' + sig.replay + '次');
+    if (sig && sig.wrongReadCount > 0) reasons.push('辨析点错' + sig.wrongReadCount + '次');
     if (sig && sig.isTrap && !sig.trapCaught) reasons.push('同伴错句未辨析');
     if (!reasons.length) reasons.push('综合不熟练');
     return reasons.join(' / ');

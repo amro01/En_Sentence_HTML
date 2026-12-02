@@ -143,7 +143,7 @@ test('批量解析勋章 TXT：多文件、多练习、按时间升序返回', a
     assert.equal(entry.reviewCount, 1);
 });
 
-test('同一 PracticeId 多份反馈：保留最新导出，旧的标记为 duplicate-practice', async () => {
+test('同一 PracticeId 多份反馈：按 packKey 保留历史导出', async () => {
     const older = makePack('STATS_DUP', '2026-11-01T09:00:00.000Z', [
         packEntry(S1, { score: 55, updatedAt: '2026-11-01T09:00:00.000Z' })
     ]);
@@ -160,12 +160,13 @@ test('同一 PracticeId 多份反馈：保留最新导出，旧的标记为 dupl
     ]);
 
     assert.equal(scan.practiceCount, 1);
-    assert.equal(scan.packs.length, 1);
-    assert.equal(scan.packs[0].pack.exportedAt, '2026-11-02T09:00:00.000Z');
-    assert.equal(scan.weakEntriesCount, 0);
-    assert.ok(scan.skippedFiles.some(function (item) {
-        return item.file === '旧.txt' && item.reason === 'duplicate-practice';
-    }));
+    assert.equal(scan.packs.length, 2, '同一 practiceId 的不同导出都要保留');
+    assert.deepEqual(scan.packs.map(function (item) { return item.pack.exportedAt; }), [
+        '2026-11-01T09:00:00.000Z',
+        '2026-11-02T09:00:00.000Z'
+    ]);
+    assert.equal(scan.weakEntriesCount, 0, '展示层仍按句子保留最新观察');
+    assert.ok(!scan.skippedFiles.some(function (item) { return item.reason === 'duplicate-pack'; }));
 });
 
 test('损坏文件 / 旧版无包 TXT / 空文件 / 超大文件：跳过但保留其余结果', async () => {
@@ -226,14 +227,14 @@ test('无 PracticeId 的反馈包用内容指纹去重', async () => {
     assert.equal(scan.practiceIds[0], 'file_' + fingerprintText(jsonText));
     assert.equal(scan.packs[0].pack.practiceId, scan.practiceIds[0]);
     assert.equal(scan.weakEntriesCount, 1);
-    assert.ok(scan.skippedFiles.some(function (item) { return item.reason === 'duplicate-practice'; }));
+    assert.ok(scan.skippedFiles.some(function (item) { return item.reason === 'duplicate-pack'; }));
 });
 
 /* ============================================================
  *  跨次扫描去重
  * ============================================================ */
 
-test('knownPracticeIds：已扫过的练习不再算新增，但仍返回完整记录', async () => {
+test('knownPackKeys：已扫过的反馈包不再算新增，但仍返回完整记录', async () => {
     const p1 = makePack('STATS_P1', '2026-11-01T10:00:00.000Z', [packEntry(S1), packEntry(S2)]);
     const p2 = makePack('STATS_P2', '2026-11-02T10:00:00.000Z', [packEntry(S3)]);
     const files = [medalFile('p1.txt', p1), medalFile('p2.txt', p2)];
@@ -241,12 +242,12 @@ test('knownPracticeIds：已扫过的练习不再算新增，但仍返回完整�
     const first = await scanFeedbackDirectory(files);
     assert.equal(first.newEntriesCount, 3);
 
-    const second = await scanFeedbackDirectory(files, { knownPracticeIds: first.practiceIds });
+    const second = await scanFeedbackDirectory(files, { knownPackKeys: first.packKeys });
     assert.equal(second.newEntriesCount, 0);
     assert.deepEqual(second.newPracticeIds, []);
     assert.equal(second.weakEntriesCount, 3);
 
-    const partial = await scanFeedbackDirectory(files, { knownPracticeIds: ['STATS_P1'] });
+    const partial = await scanFeedbackDirectory(files, { knownPackKeys: [first.packKeys[0]] });
     assert.deepEqual(partial.newPracticeIds, ['STATS_P2']);
     assert.equal(partial.newEntriesCount, 1);
 });

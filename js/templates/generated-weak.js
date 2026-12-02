@@ -54,6 +54,31 @@ ${toBase64Url.toString()}
         };
     }
 
+    function runtimeState() {
+        return typeof appState !== 'undefined' && appState ? appState : null;
+    }
+
+    function currentAttemptId() {
+        var state = runtimeState();
+        return (state && state.attemptId) || (CONFIG.practiceId + '|' + todayKey());
+    }
+
+    function currentAttemptDate() {
+        var state = runtimeState();
+        return (state && state.attemptDate) || todayKey();
+    }
+
+    // 与 weak-core.js 的规则保持同一口径：原始阈值 OR 综合分兜底。
+    function isWeakObservation(sig, cfg) {
+        if (!sig) return false;
+        if (sig.thinkValid !== false && (Number(sig.time) || 0) > cfg.timeLimit) return true;
+        if ((Number(sig.replay) || 0) > cfg.replayLimit) return true;
+        if ((Number(sig.wrongReadCount) || 0) >= 2) return true;
+        if (sig.isTrap && !sig.trapCaught) return true;
+        if (sig.isTrap && (Number(sig.wrongReadCount) || 0) > 0) return true;
+        return computeWeakScore(sig, cfg) >= cfg.weakThreshold;
+    }
+
     function decodeSafe(value) {
         try { return decodeURIComponent(value || ''); } catch (e) { return value || ''; }
     }
@@ -74,6 +99,8 @@ ${toBase64Url.toString()}
             practiceId: CONFIG.practiceId,
             childName: CONFIG.childName,
             date: todayKey(),
+            attemptId: currentAttemptId(),
+            attemptDate: currentAttemptDate(),
             generatorUrl: CONFIG.generatorUrl || '',
             entries: {},
             updatedAt: null
@@ -95,6 +122,8 @@ ${toBase64Url.toString()}
         if (!parsed || typeof parsed !== 'object') parsed = defaultOutbox();
         if (!parsed.entries || typeof parsed.entries !== 'object') parsed.entries = {};
         parsed.practiceId = CONFIG.practiceId;
+        if (!parsed.attemptId) parsed.attemptId = currentAttemptId();
+        if (!parsed.attemptDate) parsed.attemptDate = currentAttemptDate();
         outbox = parsed;
         return outbox;
     }
@@ -142,15 +171,27 @@ ${toBase64Url.toString()}
         var box = loadOutbox();
         var stats = getStats();
         var peerResolved = card.dataset.peerResolved === 'true';
+        var state = runtimeState();
+        var stage = state && state.stage1 && state.stage1[info.cardIndex]
+            ? state.stage1[info.cardIndex]
+            : null;
+        var masteryThreshold = CONFIG.masteryThreshold || 3;
         var sig = {
             time: 0,
+            thinkValid: false,
             replay: 0,
             mastery: 0,
+            listen: 0,
+            polish: 0,
             count: 0,
             isTrap: !!info.isTrap,
-            trapCaught: !info.isTrap || peerResolved,
+            trapCaught: !info.isTrap || peerResolved || !!(stage && stage.resolved),
             trapAutoRevealed: false,
-            wrongReadCount: 0
+            wrongReadCount: stage ? (Number(stage.wrongClicks) || 0) : 0,
+            stage1Ms: stage ? (Number(stage.ms) || 0) : 0,
+            variantViewed: false,
+            variantListens: 0,
+            peerExposedFullSentence: !!(info.peer && info.peer.has_peer && info.peer.is_peer_correct)
         };
         // 同伴错句的统计键可能在历史数据里分裂成「当前显示 / 目标正确 / 错句」，
         // 同时读取三个键，按对象去重后合并。
@@ -160,11 +201,24 @@ ${toBase64Url.toString()}
             var statItem = statKeys[k] ? stats[statKeys[k]] : null;
             if (!statItem || seenStats.indexOf(statItem) >= 0) continue;
             seenStats.push(statItem);
-            sig.time = Math.max(sig.time, statItem.time || 0);
-            sig.replay += statItem.replay || 0;
-            sig.mastery = Math.max(sig.mastery, statItem.mastery_count || 0);
-            sig.count += statItem.count || 0;
+            var totalListen = Number.isFinite(statItem.listen)
+                ? statItem.listen
+                : Math.max(Number(statItem.replay) || 0, Number(statItem.mastery_count) || 0);
+            var excessReplay = Number.isFinite(statItem.listen)
+                ? (Number(statItem.replay) || 0)
+                : Math.max(0, totalListen - masteryThreshold);
+            sig.time = Math.max(sig.time, Number(statItem.time) || 0);
+            if (statItem.thinkValid === true || (statItem.thinkValid === undefined && Number(statItem.time) > 0)) {
+                sig.thinkValid = true;
+            }
+            sig.listen += totalListen;
+            sig.replay += excessReplay;
+            sig.mastery = Math.max(sig.mastery, Math.min(masteryThreshold, totalListen));
+            sig.count += Number(statItem.count) || 0;
+            sig.variantViewed = sig.variantViewed || !!statItem.variantViewed;
+            sig.variantListens += Number(statItem.variantListens) || 0;
         }
+        sig.polish = sig.mastery;
         var id = sentenceId(info.en);
         var mark = box.entries[id] || null;
         return {
@@ -174,7 +228,9 @@ ${toBase64Url.toString()}
             isTrap: !!info.isTrap,
             trapEn: info.trapEn,
             sig: sig,
-            attempted: sig.count > 0 || sig.replay > 0,
+            attempted: sig.count > 0 || sig.listen > 0,
+            attemptId: currentAttemptId(),
+            attemptDate: currentAttemptDate(),
             manualWeak: !!(mark && mark.manualWeak),
             manualAt: (mark && mark.manualAt) || null
         };
@@ -192,6 +248,8 @@ ${toBase64Url.toString()}
         base.manualWeak = !!obs.manualWeak;
         base.manualAt = obs.manualAt || base.manualAt || null;
         base.practiceId = CONFIG.practiceId;
+        base.attemptId = obs.attemptId || base.attemptId || currentAttemptId();
+        base.attemptDate = obs.attemptDate || base.attemptDate || currentAttemptDate();
         return base;
     }
 
@@ -204,8 +262,9 @@ ${toBase64Url.toString()}
         var sig = entry.sig || {};
         var reasons = [];
         if (entry.manualWeak) reasons.push('手动标记');
-        if ((sig.time || 0) > cfg.timeLimit) reasons.push('思考' + sig.time + '秒');
+        if (sig.thinkValid !== false && (sig.time || 0) > cfg.timeLimit) reasons.push('思考' + sig.time + '秒');
         if ((sig.replay || 0) > cfg.replayLimit) reasons.push('重听' + sig.replay + '次');
+        if ((sig.wrongReadCount || 0) > 0) reasons.push('辨析点错' + sig.wrongReadCount + '次');
         if (sig.isTrap && !sig.trapCaught) reasons.push('同伴错句未辨析');
         if (!reasons.length) reasons.push('综合不熟练');
         return reasons.join(' / ');
@@ -227,14 +286,14 @@ ${toBase64Url.toString()}
             var prev = map[obs.id];
             var entry = mergeObs(prev, obs);
             entry.score = computeWeakScore(obs.sig, scoreConfig());
-            entry.weak = entry.manualWeak || entry.score >= scoreConfig().weakThreshold;
+            entry.weak = entry.manualWeak || isWeakObservation(obs.sig, scoreConfig());
             map[obs.id] = entry;
         }
         var list = [];
         for (id in map) {
             var item = map[id];
             if (!item) continue;
-            if (item.manualWeak || (item.score || 0) >= scoreConfig().weakThreshold) list.push(item);
+            if (item.manualWeak || isWeakObservation(item.sig, scoreConfig())) list.push(item);
         }
         list.sort(function (a, b) {
             var ma = a.manualWeak ? 1 : 0;
@@ -261,7 +320,7 @@ ${toBase64Url.toString()}
             var prev = box.entries[obs.id];
             var entry = mergeObs(prev, obs);
             entry.score = computeWeakScore(obs.sig, scoreConfig());
-            entry.weak = entry.manualWeak || entry.score >= scoreConfig().weakThreshold;
+            entry.weak = entry.manualWeak || isWeakObservation(obs.sig, scoreConfig());
             entry.updatedAt = now;
             entry.sigHash = signatureOf(entry);
             if (prev && prev.sigHash === entry.sigHash && prev.updatedAt) {
@@ -283,11 +342,12 @@ ${toBase64Url.toString()}
         var cfg = scoreConfig();
         var sig = obs.sig || {};
         var parts = [];
-        if ((sig.time || 0) > cfg.timeLimit) parts.push('思考' + sig.time + '秒');
+        if (sig.thinkValid !== false && (sig.time || 0) > cfg.timeLimit) parts.push('思考' + sig.time + '秒');
         if ((sig.replay || 0) > cfg.replayLimit) parts.push('重听' + sig.replay + '次');
+        if ((sig.wrongReadCount || 0) > 0) parts.push('辨析点错' + sig.wrongReadCount + '次');
         if (sig.isTrap && !sig.trapCaught) parts.push('同伴错句未辨析');
         var score = (entry && typeof entry.score === 'number') ? entry.score : computeWeakScore(sig, cfg);
-        var head = obs.manualWeak ? '手动 · ' : (score >= cfg.weakThreshold ? '自动 · ' : '自动 · 暂无需复习 · ');
+        var head = obs.manualWeak ? '手动 · ' : (isWeakObservation(sig, cfg) ? '自动 · ' : '自动 · 暂无需复习 · ');
         return head + (parts.length ? parts.join(' / ') + ' · ' : '') + '生疏分 ' + score;
     }
 
@@ -327,7 +387,7 @@ ${toBase64Url.toString()}
         entry.manualAt = now;
         entry.updatedAt = now;
         entry.score = computeWeakScore(obs.sig, scoreConfig());
-        entry.weak = on || entry.score >= scoreConfig().weakThreshold;
+        entry.weak = on || isWeakObservation(obs.sig, scoreConfig());
         entry.sigHash = signatureOf(entry);
         box.entries[id] = entry;
         saveOutbox();
@@ -444,6 +504,8 @@ ${toBase64Url.toString()}
                 manualAt: entry.manualAt || null,
                 attempted: !!entry.attempted,
                 practiceId: CONFIG.practiceId,
+                attemptId: entry.attemptId || currentAttemptId(),
+                attemptDate: entry.attemptDate || currentAttemptDate(),
                 updatedAt: entry.updatedAt
             };
         }
@@ -452,6 +514,8 @@ ${toBase64Url.toString()}
             childName: CONFIG.childName,
             exportedAt: new Date().toISOString(),
             practiceId: CONFIG.practiceId,
+            attemptId: currentAttemptId(),
+            attemptDate: currentAttemptDate(),
             entries: entries
         };
     }

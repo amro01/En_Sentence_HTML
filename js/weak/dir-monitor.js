@@ -220,7 +220,7 @@ export async function pickFeedbackDirectory() {
     return handle;
 }
 
-export async function getSeenPracticeIds() {
+export async function getSeenPackKeys() {
     try {
         const db = await openDirDb();
         const tx = db.transaction(DIR_SEEN_STORE, 'readonly');
@@ -231,7 +231,7 @@ export async function getSeenPracticeIds() {
     }
 }
 
-export async function markPracticesSeen(ids) {
+export async function markPacksSeen(ids) {
     const list = (ids || []).map(String).filter(Boolean);
     if (!list.length) return 0;
     try {
@@ -243,6 +243,15 @@ export async function markPracticesSeen(ids) {
     } catch (error) {
         return 0;
     }
+}
+
+// 兼容旧调用名：现在存的是 packKey，而不是裸 practiceId。
+export async function getSeenPracticeIds() {
+    return getSeenPackKeys();
+}
+
+export async function markPracticesSeen(ids) {
+    return markPacksSeen(ids);
 }
 
 /* ============================================================
@@ -457,19 +466,21 @@ function latestBySentence(recordsById, record) {
  * 返回 {
  *   scannedFilesCount,   // 符合扩展名并成功读取的文件数
  *   parsedFilesCount,    // 成功解析出错题包的文件数
- *   practiceCount,       // 去重后的练习记录数
+ *   practiceCount,       // 去重后的 practiceId 数（同一练习可有多次导出）
  *   weakEntriesCount,    // 去重后的待复习错句数
  *   newEntriesCount,     // 本次新练习记录里贡献的待复习错句数
  *   weakRecords,         // 去重后的待复习错句（按 updatedAt 倒序）
  *   packs,               // 按时间升序、可直接 importPack 的错题包
  *   practiceIds,         // 去重后的练习 ID（含本次新增）
  *   newPracticeIds,
+ *   packKeys,            // 全部反馈包 key（practiceId|版本|内容指纹）
+ *   newPackKeys,
  *   latest,              // { date, childName, practiceId, file, version } | null
  *   skippedFiles         // [{ file, reason }]
  * }
  *
  * options = {
- *   knownPracticeIds: Set|string[],  // 跨次扫描去重
+ *   knownPackKeys: Set|string[],     // 跨次扫描去重（packKey）
  *   childName: '',                   // 非空时跳过其他孩子的反馈
  *   maxFiles, maxFileBytes
  * }
@@ -478,13 +489,14 @@ export async function scanFeedbackDirectory(source, options) {
     const opts = options || {};
     const maxFiles = clampInt(opts.maxFiles, 1, SCAN_LIMITS.maxFiles, SCAN_LIMITS.maxFiles);
     const maxFileBytes = clampInt(opts.maxFileBytes, 1, SCAN_LIMITS.maxFileBytes, SCAN_LIMITS.maxFileBytes);
-    const known = opts.knownPracticeIds instanceof Set
-        ? opts.knownPracticeIds
-        : new Set(Array.isArray(opts.knownPracticeIds) ? opts.knownPracticeIds.map(String) : []);
+    const knownSource = opts.knownPackKeys != null ? opts.knownPackKeys : opts.knownPracticeIds;
+    const known = knownSource instanceof Set
+        ? new Set(knownSource)
+        : new Set(Array.isArray(knownSource) ? knownSource.map(String) : []);
     const childFilter = String(opts.childName == null ? '' : opts.childName).trim();
 
     const files = await listFeedbackFiles(source);
-    const byPractice = new Map();
+    const byPack = new Map();
     const skippedFiles = [];
     let matched = 0;
     let scannedFilesCount = 0;
@@ -529,25 +541,27 @@ export async function scanFeedbackDirectory(source, options) {
 
         const key = String(pack.practiceId || '') || ('file_' + fingerprintText(read.text));
         const version = packVersion(pack);
-        const prev = byPractice.get(key);
-        if (prev) {
-            const loser = version >= prev.version ? prev.file : entry.path;
-            skippedFiles.push({ file: loser, reason: 'duplicate-practice' });
-            if (version < prev.version) continue;
+        // 同一 practiceId 的不同导出（不同 exportedAt/内容）都要保留，
+        // 这样跨日复用同一份 HTML 时，生命周期仍能看到第二次观察。
+        const packKey = key + '|' + version + '|' + fingerprintText(read.text);
+        if (byPack.has(packKey)) {
+            skippedFiles.push({ file: entry.path, reason: 'duplicate-pack' });
+            continue;
         }
-        byPractice.set(key, {
+        byPack.set(packKey, {
             key: key,
+            packKey: packKey,
             pack: pack,
             version: version,
             file: entry.path,
             childName: packChild,
-            isNew: !known.has(key)
+            isNew: !known.has(packKey)
         });
     }
 
     const recordsById = new Map();
     const newWeakIds = new Set();
-    for (const item of byPractice.values()) {
+    for (const item of byPack.values()) {
         const entries = item.pack.entries || {};
         for (const id of Object.keys(entries)) {
             const packEntry = entries[id];
@@ -583,7 +597,7 @@ export async function scanFeedbackDirectory(source, options) {
     });
 
     let latest = null;
-    for (const item of byPractice.values()) {
+    for (const item of byPack.values()) {
         if (!latest || item.version > latest.version) {
             latest = {
                 version: item.version,
@@ -595,20 +609,35 @@ export async function scanFeedbackDirectory(source, options) {
         }
     }
 
-    const ordered = Array.from(byPractice.values()).sort(function (a, b) {
-        return String(a.version).localeCompare(String(b.version)) || String(a.key).localeCompare(String(b.key));
+    const ordered = Array.from(byPack.values()).sort(function (a, b) {
+        return String(a.version).localeCompare(String(b.version))
+            || String(a.packKey).localeCompare(String(b.packKey));
     });
+
+    const practiceIds = [];
+    const newPracticeIds = [];
+    const seenPractice = new Set();
+    for (const item of ordered) {
+        if (!seenPractice.has(item.key)) {
+            seenPractice.add(item.key);
+            practiceIds.push(item.key);
+            if (item.isNew) newPracticeIds.push(item.key);
+        } else if (item.isNew && newPracticeIds.indexOf(item.key) < 0) {
+            newPracticeIds.push(item.key);
+        }
+    }
 
     return {
         scannedFilesCount: scannedFilesCount,
         parsedFilesCount: parsedFilesCount,
-        practiceCount: byPractice.size,
+        practiceCount: practiceIds.length,
         weakEntriesCount: weakRecords.length,
         newEntriesCount: newWeakIds.size,
         weakRecords: weakRecords,
         packs: ordered.map(function (item) {
             return {
                 practiceId: item.key,
+                packKey: item.packKey,
                 version: item.version,
                 childName: item.childName,
                 file: item.file,
@@ -616,8 +645,10 @@ export async function scanFeedbackDirectory(source, options) {
                 pack: Object.assign({}, item.pack, { practiceId: item.pack.practiceId || item.key })
             };
         }),
-        practiceIds: ordered.map(function (item) { return item.key; }),
-        newPracticeIds: ordered.filter(function (item) { return item.isNew; }).map(function (item) { return item.key; }),
+        practiceIds: practiceIds,
+        newPracticeIds: newPracticeIds,
+        packKeys: ordered.map(function (item) { return item.packKey; }),
+        newPackKeys: ordered.filter(function (item) { return item.isNew; }).map(function (item) { return item.packKey; }),
         latest: latest,
         skippedFiles: skippedFiles
     };

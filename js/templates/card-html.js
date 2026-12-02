@@ -9,7 +9,7 @@
  *
  * 练习卡片 HTML 的唯一定义处。
  *
- * v2.8 起所有卡片共用同一 DOM 骨架：中文 → 可选的同伴抢答气泡 → 起手式练习区。
+ * v2.9 起所有卡片共用同一 DOM 骨架：中文 → 可选的同伴抢答气泡 → 起手式练习区。
  * 陷阱卡不再有独立的侦探模板；同伴是否说错完全由 `data-peer-relay` 元数据描述。
  */
 
@@ -71,7 +71,9 @@ export function buildCardHTML(params) {
         ? ` data-peer-relay="${escapeHTML(JSON.stringify(peer))}"${locked ? ' data-peer-pending="true"' : ''}`
         : '';
     const starterDisabled = locked ? ' disabled' : '';
-    const slotDisabled = locked ? ' disabled aria-disabled="true"' : '';
+    // 朗读按钮默认锁定：先选起手式，再由运行时 startCardThinking() 解锁；
+    // 已练习过的卡片由 refreshPersist() 恢复为可重听。
+    const slotDisabled = ' disabled aria-disabled="true"';
 
     // AI 多起手式：每个 variant 一颗胶囊；没有 AI 数据时退回本地切分的单颗胶囊。
     const variantList = (Array.isArray(variants) ? variants : [])
@@ -108,6 +110,7 @@ export function buildCardHTML(params) {
                         <div class="start-layout">
                             <div class="start-starters">
                                 <span class="start-label">选个开头试试 😊</span>${starterButtonsHTML}
+                                <div class="variant-hint" hidden>试试看另一种说法</div>
                             </div>
                             <div class="start-slot">
                                 <div class="english" id="${englishElementId}">${englishDisplay}</div>

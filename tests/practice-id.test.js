@@ -25,7 +25,7 @@ test('Practice_ID：卡片输出不含隐藏 input，且保留 class="card" 字�
     assert.ok(source.includes('computePracticeId(date, values)'));
     assert.ok(!source.includes('type="hidden"'));
 
-    // v2.8 起所有卡片共用一份统一模板
+    // v2.9 起所有卡片共用一份统一模板
     const start = cardSource.indexOf('<div class="card" data-english=');
     const end = cardSource.indexOf('`;', start);
     assert.ok(start >= 0 && end > start, '找不到生成卡片的模板字符串');

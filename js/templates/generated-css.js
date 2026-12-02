@@ -317,10 +317,27 @@ export const GENERATED_CSS = `
                     border-radius: 10px;
                 }
                 .start-slot-btn:hover:not(:disabled) { background: #f4f7fb; }
+                .start-slot-btn:disabled {
+                    background: #f1f3f5;
+                    color: #9aa4af;
+                    cursor: not-allowed;
+                    opacity: 0.75;
+                }
                 .start-slot-btn.revealed-once {
                     background: #4CAF50;
                     border-color: #4CAF50;
                     color: #fff;
+                }
+                .variant-hint[hidden] { display: none !important; }
+                .variant-hint {
+                    margin-top: 8px;
+                    padding: 6px 10px;
+                    border-radius: 10px;
+                    background: #fff8e1;
+                    border: 1px dashed #ffcc80;
+                    color: #8a5a00;
+                    font-size: 0.82em;
+                    line-height: 1.45;
                 }
                 @media (max-width: 480px) {
                     .start-layout { grid-template-columns: 1fr; }

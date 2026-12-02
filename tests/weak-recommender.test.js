@@ -72,7 +72,8 @@ test('推荐权重：手动 / 到期 / 失败 / 观察期 / 生疏度逐项累�
     assert.equal(b.parts.overdue, 20);
     assert.equal(b.parts.fail, 0);
     assert.equal(b.parts.weakness, 5);
-    assert.equal(b.score, 25);
+    assert.equal(b.parts.fresh, 20);
+    assert.equal(b.score, 45);
 
     b = recommendationBreakdown(entry('a', { nextReviewAt: '2026-10-29' }), TODAY);
     assert.equal(b.overdueDays, 5);
@@ -84,7 +85,7 @@ test('推荐权重：手动 / 到期 / 失败 / 观察期 / 生疏度逐项累�
     b = recommendationBreakdown(entry('a', { nextReviewAt: '2026-11-20', ewmaScore: 30 }), TODAY);
     assert.equal(b.due, false);
     assert.equal(b.parts.overdue, 0);
-    assert.equal(b.score, 3);
+    assert.equal(b.score, 23);
 
     b = recommendationBreakdown(entry('a', { failCount: 3 }), TODAY);
     assert.equal(b.parts.fail, 30);
@@ -92,14 +93,14 @@ test('推荐权重：手动 / 到期 / 失败 / 观察期 / 生疏度逐项累�
     assert.equal(b.parts.fail, 30);
 
     b = recommendationBreakdown(entry('a', { successStreak: 1 }), TODAY);
-    assert.equal(b.parts.observing, 15);
+    assert.equal(b.parts.observing, 5);
     b = recommendationBreakdown(entry('a', { successStreak: 2 }), TODAY);
     assert.equal(b.parts.observing, 0);
     b = recommendationBreakdown(entry('a', { successStreak: 1, status: 'graduated' }), TODAY);
     assert.equal(b.parts.observing, 0);
 });
 
-test('推荐权重：手动标记 +50，总分钳制在 0~100', () => {
+test('推荐权重：手动标记 +30，总分钳制在 0~100', () => {
     const b = recommendationBreakdown(entry('a', {
         manualWeak: true,
         nextReviewAt: TODAY,
@@ -107,13 +108,13 @@ test('推荐权重：手动标记 +50，总分钳制在 0~100', () => {
         successStreak: 1,
         ewmaScore: 100
     }), TODAY);
-    assert.equal(b.parts.manual, 50);
-    assert.equal(b.parts.observing, 15);
+    assert.equal(b.parts.manual, 30);
+    assert.equal(b.parts.observing, 5);
     assert.ok(b.raw > 100);
     assert.equal(b.score, 100);
 
     assert.equal(recommendationScore(null, TODAY), 0);
-    assert.equal(recommendationScore(entry('a', { ewmaScore: 999, nextReviewAt: '2026-12-01' }), TODAY), 10);
+    assert.equal(recommendationScore(entry('a', { ewmaScore: 999, nextReviewAt: '2026-12-01' }), TODAY), 30);
 });
 
 /* ============================================================

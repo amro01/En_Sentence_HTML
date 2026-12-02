@@ -64,6 +64,9 @@ export function buildPracticeCards(items, rng) {
                 rng
             })
             : null;
+        // 运行时只用 chunks / is_peer_correct / error_chunk_index；
+        // correct_variants 会把完整正确句写进 data-peer-relay，阶段 1 即泄露答案。
+        if (peer) delete peer.correct_variants;
 
         cardsHTML += buildCardHTML({
             encodedEnglish: encodeURIComponent(item.targetEnglish),

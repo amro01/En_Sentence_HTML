@@ -96,7 +96,7 @@ function samplePack() {
         },
         {
             id: sentenceId('Pass sentence.'), en: 'Pass sentence.',
-            sig: sig({ time: 10, mastery: 3 }),
+            sig: sig({ time: 7, mastery: 3 }),
             score: 6, weak: false, manualWeak: false, attempted: true,
             practiceId: 'P1', updatedAt: '2026-10-26T10:01:00.000Z'
         }
@@ -314,11 +314,11 @@ test('概览统计：弱句/到期/手动/陷阱/毕业', () => {
         attempted: true, practiceId: 'C1', updatedAt: '2026-10-20T10:00:00.000Z'
     }, CFG, '2026-10-20');
     ingestObservation(pool, {
-        id: cId, en: C, sig: sig({ time: 10, mastery: 3, count: 1 }),
+        id: cId, en: C, sig: sig({ time: 7, mastery: 3, count: 1 }),
         attempted: true, practiceId: 'C2', updatedAt: '2026-10-25T10:00:00.000Z'
     }, CFG, '2026-10-25');
     ingestObservation(pool, {
-        id: cId, en: C, sig: sig({ time: 10, mastery: 3, count: 1 }),
+        id: cId, en: C, sig: sig({ time: 7, mastery: 3, count: 1 }),
         attempted: true, practiceId: 'C3', updatedAt: '2026-10-26T10:00:00.000Z'
     }, CFG, today);
 

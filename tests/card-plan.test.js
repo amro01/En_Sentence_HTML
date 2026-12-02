@@ -87,7 +87,8 @@ test('卡片计划：AI 多起手式与意群胶囊进入生成卡片', () => {
     assert.deepEqual(peer.chunks, aiPeerTrap.chunks);
     assert.equal(peer.error_chunk_index, 2);
     assert.equal(peer.error_explanation, aiPeerTrap.error_explanation);
-    assert.deepEqual(peer.correct_variants, variants.map(variant => variant.full_sentence));
+    assert.equal(peer.correct_variants, undefined, 'correct_variants 不得进入运行时 data-peer-relay');
+    assert.ok(attrMatch[1].indexOf('correct_variants') < 0, 'HTML 属性中不得出现完整正确句列表');
 });
 
 test('卡片计划：普通抢答卡说正确的句子，非抢答卡共用同一骨架', () => {

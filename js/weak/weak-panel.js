@@ -39,15 +39,15 @@ import {
 } from './weak-store.js';
 import {
     URGENCY_META,
-    rankReviewEntries,
+    pickRecommendedRanked,
     urgencyOf
 } from './weak-recommender.js';
 import {
     clearSavedDirectoryHandle,
     filesFromDataTransfer,
     getSavedDirectoryHandle,
-    getSeenPracticeIds,
-    markPracticesSeen,
+    getSeenPackKeys,
+    markPacksSeen,
     pickFeedbackDirectory,
     queryDirectoryPermission,
     scanFeedbackDirectory,
@@ -315,7 +315,8 @@ export function initWeakPanel(options) {
         if (state.filter === 'weak') {
             list = list.filter(e => e.status === 'weak');
         } else if (state.filter === 'due') {
-            list = list.filter(e => e.status === 'weak' && isEntryDue(e, today));
+            list = list.filter(e => (e.status === 'weak' || e.status === 'graduated')
+                && isEntryDue(e, today));
         } else if (state.filter === 'manual') {
             list = list.filter(e => e.manualWeak);
         } else if (state.filter === 'trap') {
@@ -455,10 +456,9 @@ export function initWeakPanel(options) {
     }
 
     function rankedRecommendations(limit) {
-        return rankReviewEntries(state.pool, {
+        return pickRecommendedRanked(state.pool, limit || REC_LIST_LIMIT, {
             mode: state.recMode,
-            today: localDateKey(),
-            limit: limit || REC_LIST_LIMIT
+            today: localDateKey()
         });
     }
 
@@ -510,6 +510,8 @@ export function initWeakPanel(options) {
         if (entry.isTrap) meta.appendChild(chip('🎭 同伴错句', 'trap'));
         if (entry.failCount) meta.appendChild(chip('失败 ' + entry.failCount));
         if (item.breakdown.overdueDays) meta.appendChild(chip('逾期 ' + item.breakdown.overdueDays + ' 天', 'due'));
+        if (item.breakdown.fresh) meta.appendChild(chip('🆕 新句', 'fresh'));
+        if (item.breakdown.fatigue) meta.appendChild(chip('⏳ 冷却中', 'fatigue'));
         main.appendChild(meta);
         row.appendChild(main);
         return row;
@@ -663,13 +665,11 @@ export function initWeakPanel(options) {
     // 推荐填充：跳过已存在的句子，尽量凑满 count 句新的
     function fillRecommended(count) {
         const existing = existingIds();
-        const entries = rankReviewEntries(state.pool, {
+        const entries = pickRecommendedRanked(state.pool, count, {
             mode: state.recMode,
-            today: localDateKey()
-        })
-            .map(item => item.entry)
-            .filter(entry => !existing.has(entry.id))
-            .slice(0, count);
+            today: localDateKey(),
+            excludeIds: existing
+        }).map(item => item.entry);
         if (!entries.length) {
             hint('没有可推荐的新句子（可能都已在练习卡片里）');
             return;
@@ -809,11 +809,11 @@ export function initWeakPanel(options) {
     async function performScan(source, options) {
         const scanOpts = options || {};
         const scan = await scanFeedbackDirectory(source, {
-            knownPracticeIds: await getSeenPracticeIds(),
+            knownPackKeys: await getSeenPackKeys(),
             childName: state.childName
         });
         const stats = applyScan(scan);
-        await markPracticesSeen(scan.practiceIds);
+        await markPacksSeen(scan.packKeys);
         state.dir.lastScan = scan;
         persist();
         render();

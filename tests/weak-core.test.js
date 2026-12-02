@@ -134,7 +134,7 @@ test('生命周期：判弱 → 累计失败 → 两次快速通过 → 毕业',
     result = ingestObservation(pool, obs({
         practiceId: 'P3',
         updatedAt: '2026-10-29T10:00:00.000Z',
-        sig: sig({ time: 10, mastery: 3 })
+        sig: sig({ time: 7, mastery: 3 })
     }), CFG, '2026-10-29');
     assert.equal(entry.successStreak, 1);
     assert.equal(entry.nextReviewAt, '2026-10-30');
@@ -143,7 +143,7 @@ test('生命周期：判弱 → 累计失败 → 两次快速通过 → 毕业',
     result = ingestObservation(pool, obs({
         practiceId: 'P4',
         updatedAt: '2026-10-30T10:00:00.000Z',
-        sig: sig({ time: 10, mastery: 3 })
+        sig: sig({ time: 7, mastery: 3 })
     }), CFG, '2026-10-30');
     assert.equal(entry.successStreak, 2);
     assert.equal(entry.status, 'graduated');
@@ -153,7 +153,7 @@ test('生命周期：判弱 → 累计失败 → 两次快速通过 → 毕业',
     result = ingestObservation(pool, obs({
         practiceId: 'P4',
         updatedAt: '2026-10-30T10:00:00.000Z',
-        sig: sig({ time: 10, mastery: 3 })
+        sig: sig({ time: 7, mastery: 3 })
     }), CFG, '2026-10-30');
     assert.equal(result.action, 'duplicate');
     assert.equal(JSON.stringify(entry), before);
@@ -177,7 +177,7 @@ test('生命周期：非快速通过会打断连续达标', () => {
     ingestObservation(pool, obs({
         practiceId: 'P2',
         updatedAt: '2026-10-27T10:00:00.000Z',
-        sig: sig({ time: 10, mastery: 3 })
+        sig: sig({ time: 7, mastery: 3 })
     }), CFG, '2026-10-27');
     assert.equal(entry.successStreak, 1);
 
@@ -189,7 +189,8 @@ test('生命周期：非快速通过会打断连续达标', () => {
     assert.equal(result.score, 32);
     assert.equal(entry.successStreak, 0);
     assert.equal(entry.status, 'weak');
-    assert.equal(entry.nextReviewAt, '2026-10-29');
+    assert.equal(entry.failCount, 2, '思考超过阈值按规则判弱，失败次数累加');
+    assert.equal(entry.nextReviewAt, '2026-10-30');
 });
 
 test('未达阈值的陌生句子不建条目', () => {
@@ -252,7 +253,7 @@ test('手动标记：连续两次快速通过后自动解除并毕业', () => {
     ingestObservation(pool, obs({
         practiceId: 'P2',
         updatedAt: '2026-10-27T10:00:00.000Z',
-        sig: sig({ time: 10, mastery: 3 })
+        sig: sig({ time: 7, mastery: 3 })
     }), CFG, '2026-10-27');
     assert.equal(entry.manualWeak, true);
     assert.equal(entry.successStreak, 1);
@@ -260,7 +261,7 @@ test('手动标记：连续两次快速通过后自动解除并毕业', () => {
     ingestObservation(pool, obs({
         practiceId: 'P3',
         updatedAt: '2026-10-28T10:00:00.000Z',
-        sig: sig({ time: 10, mastery: 3 })
+        sig: sig({ time: 7, mastery: 3 })
     }), CFG, '2026-10-28');
     assert.equal(entry.manualWeak, false);
     assert.equal(entry.status, 'graduated');
@@ -350,11 +351,11 @@ function buildSelectionPool() {
         attempted: true, practiceId: 'D1', updatedAt: '2026-10-20T10:00:00.000Z'
     }, CFG, '2026-10-20');
     ingestObservation(pool, {
-        id: sentenceId(D), en: D, sig: sig({ time: 10, mastery: 3 }),
+        id: sentenceId(D), en: D, sig: sig({ time: 7, mastery: 3 }),
         attempted: true, practiceId: 'D2', updatedAt: '2026-10-25T10:00:00.000Z'
     }, CFG, '2026-10-25');
     ingestObservation(pool, {
-        id: sentenceId(D), en: D, sig: sig({ time: 10, mastery: 3 }),
+        id: sentenceId(D), en: D, sig: sig({ time: 7, mastery: 3 }),
         attempted: true, practiceId: 'D3', updatedAt: '2026-10-26T10:00:00.000Z'
     }, CFG, '2026-10-26');
 
@@ -415,7 +416,7 @@ function samplePack() {
         {
             id: sentenceId('Pass sentence.'),
             en: 'Pass sentence.',
-            sig: sig({ time: 10, mastery: 3 }),
+            sig: sig({ time: 7, mastery: 3 }),
             score: 6, weak: false, manualWeak: false, attempted: true,
             practiceId: 'P1', updatedAt: '2026-10-26T10:01:00.000Z'
         }

@@ -65,6 +65,8 @@ function normalizeEntry(entry, fallbackId) {
     entry.nextReviewAt = typeof entry.nextReviewAt === 'string' ? entry.nextReviewAt : null;
     entry.lastWeakAt = typeof entry.lastWeakAt === 'string' ? entry.lastWeakAt : null;
     entry.lastPassAt = typeof entry.lastPassAt === 'string' ? entry.lastPassAt : null;
+    entry.lastPassDate = typeof entry.lastPassDate === 'string' ? entry.lastPassDate : null;
+    entry.lastAttemptDate = typeof entry.lastAttemptDate === 'string' ? entry.lastAttemptDate : null;
     entry.lastServedAt = typeof entry.lastServedAt === 'string' ? entry.lastServedAt : null;
     entry.lastObservedAt = typeof entry.lastObservedAt === 'string' ? entry.lastObservedAt : null;
     entry.createdAt = typeof entry.createdAt === 'string' ? entry.createdAt : null;
@@ -256,6 +258,8 @@ export function ingestOutboxes(pool, outboxes, options) {
                 manualAt: entry.manualAt,
                 attempted: entry.attempted,
                 practiceId: entry.practiceId || practiceId,
+                attemptId: entry.attemptId || outbox.attemptId || (entry.practiceId || practiceId),
+                attemptDate: entry.attemptDate || outbox.attemptDate || null,
                 updatedAt: entry.updatedAt || outbox.updatedAt
             }, cfg, todayKey);
 
@@ -325,12 +329,16 @@ export function poolSummary(pool, today) {
         due: 0,
         manual: 0,
         trap: 0,
-        graduated: 0
+        graduated: 0,
+        graduatedDue: 0
     };
     for (const entry of entries) {
         if (entry.status === 'graduated') summary.graduated += 1;
         else summary.weak += 1;
-        if (entry.status === 'weak' && isEntryDue(entry, todayKey)) summary.due += 1;
+        if (isEntryDue(entry, todayKey)) {
+            summary.due += 1;
+            if (entry.status === 'graduated') summary.graduatedDue += 1;
+        }
         if (entry.manualWeak) summary.manual += 1;
         if (entry.status === 'weak' && entry.isTrap) summary.trap += 1;
     }
